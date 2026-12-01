@@ -31,6 +31,24 @@ def evaluator(monkeypatch):
     return _load_evaluator(SKILL_ROOT)
 
 
+def test_missing_claude_does_not_pass_a_negative_query(tmp_path):
+    eval_set = tmp_path / "eval.json"
+    eval_set.write_text(json.dumps([{"query": "What is two plus two?", "should_trigger": False}]), encoding="utf-8")
+    result = subprocess.run(
+        [sys.executable, "-m", "scripts.run_eval", "--skill-path", str(SKILL_ROOT), "--eval-set", str(eval_set), "--num-workers", "1", "--runs-per-query", "1"],
+        cwd=tmp_path,
+        env={**os.environ, "PATH": str(tmp_path), "PYTHONPATH": str(SKILL_ROOT), "PYTHONDONTWRITEBYTECODE": "1"},
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert result.returncode != 0
+    assert result.stderr.startswith("Error:")
+    if os.name != "nt":  # Windows may omit the executable name from its OS error.
+        assert "claude" in result.stderr
+    assert not result.stdout.strip()
+
+
 @pytest.mark.skipif(os.name == "nt", reason="The evaluator currently uses POSIX select on subprocess pipes")
 @pytest.mark.parametrize("event_kind", ["assistant", "stream"])
 @pytest.mark.parametrize("newline", [True, False])

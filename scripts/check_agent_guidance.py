@@ -263,6 +263,30 @@ def _print_finding(finding: Finding, github_annotations: bool) -> None:
     )
 
 
+def _print_budget_report(
+    head_files: Mapping[PurePosixPath, str],
+    base_files: Mapping[PurePosixPath, str] | None,
+) -> None:
+    def sizes(files: Mapping[PurePosixPath, str]) -> dict[PurePosixPath, int]:
+        return {path: normalized_utf8_size(files[path]) for path in guidance_paths(files)}
+
+    def columns(size: int, soft: int, previous: int) -> str:
+        delta = f" {size - previous:+7}" if base_files is not None else ""
+        return f"{size:6} {size / soft:7.2%} {soft - size:7}{delta}"
+
+    head = sizes(head_files)
+    base = sizes(base_files or {})
+    delta = "   Delta" if base_files is not None else ""
+    print(f"AGENTS.md soft budgets (LF-normalized UTF-8 bytes): file {AGENT_SOFT}, chain {CHAIN_SOFT}")
+    print(f"  File    Used    Left{delta}   Chain    Used    Left{delta}  Path")
+    for path in sorted(head):
+        chain = sum(head[item] for item in _ancestor_agents(path, head))
+        prior_chain = sum(base[item] for item in _ancestor_agents(path, base))
+        file_usage = columns(head[path], AGENT_SOFT, base.get(path, 0))
+        chain_usage = columns(chain, CHAIN_SOFT, prior_chain)
+        print(f"{file_usage}  {chain_usage}  {path.as_posix()}")
+
+
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repo-root", type=Path, default=Path(__file__).resolve().parents[1])
@@ -272,6 +296,11 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--after")
     parser.add_argument("--github-annotations", action="store_true")
     parser.add_argument("--strict-warnings", action="store_true")
+    parser.add_argument(
+        "--report-budget",
+        action="store_true",
+        help="Show file and inherited chain usage, bytes left to soft limits and deltas when comparing refs.",
+    )
     return parser
 
 
@@ -310,6 +339,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(f"ERROR AG000 {exc}", file=sys.stderr)
         return 1
 
+    if args.report_budget:
+        # Even in-budget paths may not be representable in the console code page.
+        if hasattr(sys.stdout, "reconfigure"):
+            if sys.stdout.isatty():
+                sys.stdout.reconfigure(errors="backslashreplace")
+            else:
+                sys.stdout.reconfigure(encoding="utf-8", errors="backslashreplace")
+        _print_budget_report(head_files, base_files if base_ref else None)
     for finding in findings:
         _print_finding(finding, args.github_annotations)
     errors = sum(finding.severity == "error" for finding in findings)

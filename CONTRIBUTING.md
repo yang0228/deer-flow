@@ -418,6 +418,15 @@ local sandboxes, artifacts, and files. It is never run by the default backend
 test command or CI. Direct pytest invocations of `tests/test_client_live.py`
 must also set `DEER_FLOW_RUN_LIVE_TESTS=1`.
 
+### Checking agent guidance budgets
+
+Run `python3 scripts/check_agent_guidance.py --report-budget` from the repository
+root to see each `AGENTS.md` file and its inherited chain, including unchanged
+files. **Used** and **Left** refer to the soft limits, in percent and bytes
+respectively. A negative **Left** means the soft limit is exceeded.
+Add `--base-ref origin/main --head-ref HEAD` to show signed byte deltas between
+commits. The report does not change warnings, errors or exit codes.
+
 ### Auditing backend tests
 
 Review one behavior across all the suites that exercise it. Start from

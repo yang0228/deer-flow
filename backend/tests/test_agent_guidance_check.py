@@ -1,7 +1,13 @@
 from __future__ import annotations
 
 import importlib.util
+import os
+import shutil
+import subprocess
+import sys
 from pathlib import Path, PurePosixPath
+
+import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 CHECKER_PATH = REPO_ROOT / "scripts" / "check_agent_guidance.py"
@@ -113,6 +119,61 @@ def test_file_at_soft_limit_has_no_finding(tmp_path: Path) -> None:
     files = _files(**{"backend/AGENTS.md": "x" * checker.AGENT_SOFT})
 
     assert checker.analyze(tmp_path, files) == []
+
+
+@pytest.fixture
+def guidance_repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+
+    def git(*args: str) -> None:
+        subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example.com", "-c", "core.autocrlf=false", *args], cwd=tmp_path, check=True, capture_output=True)
+
+    (tmp_path / "scripts").mkdir()
+    shutil.copy2(CHECKER_PATH, tmp_path / "scripts" / CHECKER_PATH.name)
+    (tmp_path / "app").mkdir()
+    (tmp_path / "README.md").write_bytes(b"index")
+    (tmp_path / "app/AGENTS.md").write_bytes(b"x" * 6144)
+    git("init", "-q")
+    (tmp_path / "AGENTS.md").write_bytes(b"12345678")
+    git("add", ".")
+    git("commit", "-qm", "base")
+    (tmp_path / "AGENTS.md").write_text("中\n", encoding="utf-8", newline="\r\n")
+    (tmp_path / "示例").mkdir()
+    (tmp_path / "示例/AGENTS.md").write_bytes(b"123456")
+    git("add", ".")
+    git("commit", "-qm", "shrink root and add a guide")
+    return tmp_path
+
+
+def _run_checker(repo: Path, *args: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run([sys.executable, "-X", "utf8", "scripts/check_agent_guidance.py", *args], cwd=repo, capture_output=True, encoding="utf-8")
+
+
+def test_budget_report_is_opt_in_and_preserves_strict_warnings(guidance_repo: Path) -> None:
+    (guidance_repo / "app/AGENTS.md").write_bytes(b"x" * 6145)
+    flags = ("--github-annotations", "--strict-warnings")
+    normal = _run_checker(guidance_repo, *flags)
+    report = _run_checker(guidance_repo, *flags, "--report-budget")
+
+    assert normal.returncode == report.returncode == 1, report.stderr
+    assert normal.stdout.startswith("::warning")
+    assert report.stdout.endswith(normal.stdout)
+    row = next(line for line in report.stdout.splitlines() if line.endswith("app/AGENTS.md"))
+    assert row.split() == ["6145", "100.02%", "-1", "6149", "25.02%", "18427", "app/AGENTS.md"]
+
+
+@pytest.mark.parametrize("base,head", [("--base-ref", "--head-ref"), ("--before", "--after")])
+def test_budget_report_distinguishes_file_and_inherited_deltas(guidance_repo: Path, base: str, head: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("PYTHONIOENCODING", "cp1252")
+    result = _run_checker(guidance_repo, "--report-budget", base, "HEAD^", head, "HEAD", "--strict-warnings")
+
+    assert result.returncode == 0, result.stderr
+    rows = [line.split() for line in result.stdout.splitlines() if line.endswith(".md")]
+    assert rows == [
+        ["4", "0.07%", "6140", "-4", "4", "0.02%", "24572", "-4", "AGENTS.md"],
+        ["6144", "100.00%", "0", "+0", "6148", "25.02%", "18428", "-4", "app/AGENTS.md"],
+        ["6", "0.10%", "6138", "+6", "10", "0.04%", "24566", "+2", "示例/AGENTS.md"],
+    ]
 
 
 def test_effective_ancestor_chain_can_fail_when_each_file_is_valid(tmp_path: Path) -> None:
